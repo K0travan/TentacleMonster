@@ -6,7 +6,6 @@ internal class SortFilter :
     Filter.Select<String>(
         "Sort By",
         SORT_OPTIONS.map { it.first }.toTypedArray(),
-        default = 0,
     ) {
     val selected: String?
         get() = SORT_OPTIONS[state].second
@@ -27,7 +26,6 @@ internal class CountryOriginFilter :
     Filter.Select<String>(
         "Country of Origin",
         COUNTRIES.map { it.first }.toTypedArray(),
-        default = 0,
     ) {
     val selected: String
         get() = COUNTRIES[state].second
@@ -47,7 +45,6 @@ internal class TranslationFilter :
     Filter.Select<String>(
         "Translation",
         listOf("Sub (English)", "Raw").toTypedArray(),
-        default = 0,
     ) {
     val selected: String
         get() = if (state == 1) "raw" else "sub"
