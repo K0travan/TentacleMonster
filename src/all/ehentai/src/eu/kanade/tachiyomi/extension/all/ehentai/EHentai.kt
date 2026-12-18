@@ -64,8 +64,7 @@ abstract class EHentai :
         return MangasPage(mangas = mangas, hasNextPage = false)
     }
 
-    override suspend fun getLatestMangaList(page: Int): MangasPage =
-        fetchGalleryListing(page = page, initialUrl = baseUrl.toHttpUrl(), cacheKey = "latest")
+    override suspend fun getLatestMangaList(page: Int): MangasPage = fetchGalleryListing(page = page, initialUrl = baseUrl.toHttpUrl(), cacheKey = "latest")
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val cleanQuery = query.trim()
@@ -447,11 +446,10 @@ abstract class EHentai :
         )
     }
 
-    private fun extractGalleryPagePaths(doc: Document): List<String> =
-        doc.select("#gdt a[href*=\"/s/\"]").mapNotNull { anchor ->
-            val abs = anchor.attrOrNull("abs:href") ?: return@mapNotNull null
-            abs.toHttpUrlOrNull()?.encodedPath ?: abs
-        }
+    private fun extractGalleryPagePaths(doc: Document): List<String> = doc.select("#gdt a[href*=\"/s/\"]").mapNotNull { anchor ->
+        val abs = anchor.attrOrNull("abs:href") ?: return@mapNotNull null
+        abs.toHttpUrlOrNull()?.encodedPath ?: abs
+    }
 
     private fun extractThumbUrl(img: Element?): String? {
         if (img == null) return null
