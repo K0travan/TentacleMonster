@@ -25,6 +25,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.json.JsonElement
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -214,7 +215,7 @@ abstract class EHentai :
         return imgUrl
     }
 
-    override fun getFilterList(): FilterList = buildEHentaiFilterList()
+    override fun getFilterList(data: JsonElement?): FilterList = buildEHentaiFilterList()
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         SwitchPreferenceCompat(screen.context).apply {
@@ -417,8 +418,9 @@ abstract class EHentai :
             author = authorText,
             artist = artistText,
             description = descriptionParts.joinToString("\n"),
-            genre = genres,
-            status = SManga.COMPLETED,
+            genres = genres,
+            status = SManga.Status.COMPLETED,
+            contentRating = SManga.ContentRating.Adults,
         )
     }
 
@@ -442,7 +444,7 @@ abstract class EHentai :
             name = if (!pagesText.isNullOrEmpty()) "Gallery ($pagesText)" else "Gallery",
             dateUpload = POSTED_FORMATTER.tryParseDateTime(posted, ZoneOffset.UTC),
             chapterNumber = 1f,
-            scanlator = uploader,
+            scanlators = listOfNotNull(uploader),
         )
     }
 
