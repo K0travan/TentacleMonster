@@ -3,22 +3,20 @@ package eu.kanade.tachiyomi.extension.en.mangafire
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.utils.MarkdownDescription
-import keiyoushi.utils.string
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
 import org.jsoup.Jsoup
 
 @Serializable
 class ApiResponse<T>(
-    val items: List<T> = emptyList(),
+    val data: List<T> = emptyList(),
     val meta: ApiMeta? = null,
 )
 
 @Serializable
 class ApiMeta(
-    val lastPage: Int = 1,
-    val hasNext: Boolean = false,
+    @SerialName("last_page") val lastPage: Int? = null,
+    @SerialName("has_more") val hasMore: Boolean = false,
 )
 
 @Serializable
@@ -29,13 +27,13 @@ class TagDto(val id: Int, val type: String)
 
 @Serializable
 class MangaDto(
-    private val hid: String,
+    private val id: String,
     private val slug: String? = null,
     private val title: String,
     private val poster: PosterDto? = null,
 ) {
     fun toSManga() = SManga.create().apply {
-        url = "/title/$hid${slug?.let { "-$it" } ?: ""}"
+        url = "/title/$id${slug?.let { "-$it" } ?: ""}"
         title = this@MangaDto.title
         thumbnailUrl = poster?.large ?: poster?.medium ?: poster?.small
     }
@@ -46,43 +44,43 @@ class MangaDetailsResponse(val data: MangaDetailsDto)
 
 @Serializable
 class MangaDetailsDto(
-    private val hid: String,
+    private val id: String,
     private val slug: String? = null,
     private val title: String,
     private val type: String? = null,
     private val status: String? = null,
     private val poster: PosterDto? = null,
-    private val synopsisHtml: String? = null,
+    @SerialName("synopsis_html") private val synopsisHtml: String? = null,
     private val authors: List<EntityDto>? = null,
     private val artists: List<EntityDto>? = null,
     private val genres: List<EntityDto>? = null,
     private val themes: List<EntityDto>? = null,
     private val demographics: List<EntityDto>? = null,
+    private val formats: List<EntityDto>? = null,
     private val year: Int? = null,
-    private val rating: Float? = null,
-    private val ratingCount: Int? = null,
-    private val altTitles: List<String>? = null,
-    // Object of site links, or an empty array when the title has none
-    private val links: JsonElement? = null,
+    private val rating: RatingDto? = null,
+    @SerialName("alt_titles") private val altTitles: List<String>? = null,
+    private val links: List<LinkDto>? = null,
 ) {
     fun toSManga() = SManga.create().apply {
-        url = "/title/$hid${slug?.let { "-$it" } ?: ""}"
+        url = "/title/$id${slug?.let { "-$it" } ?: ""}"
         title = this@MangaDetailsDto.title
         thumbnailUrl = poster?.large ?: poster?.medium ?: poster?.small
-        author = authors?.joinToString { it.title }
-        artist = artists?.joinToString { it.title }
+        author = authors?.joinToString { it.name }
+        artist = artists?.joinToString { it.name }
         description = MarkdownDescription.Builder()
-            .rating(this@MangaDetailsDto.rating?.takeIf { (ratingCount ?: 0) > 0 }, votes = ratingCount)
+            .rating(rating?.average?.takeIf { (rating.count ?: 0) > 0 }, votes = rating?.count)
             .info(year?.toString())
             .description(synopsisHtml?.let { Jsoup.parseBodyFragment(it).body() })
             .altTitles(this@MangaDetailsDto.altTitles.orEmpty())
-            .links((links as? JsonObject).orEmpty().mapNotNull { (key, url) -> LINK_NAMES[key]?.let { it to url.string } })
+            .links(links.orEmpty().mapNotNull { link -> LINK_NAMES[link.site]?.let { it to link.url } })
             .build()
         genres = buildList {
             type?.replaceFirstChar { it.uppercase() }?.let { add(it) }
-            this@MangaDetailsDto.genres?.forEach { add(it.title) }
-            demographics?.forEach { add(it.title) }
-            themes?.forEach { add(it.title) }
+            this@MangaDetailsDto.genres?.forEach { add(it.name) }
+            demographics?.forEach { add(it.name) }
+            themes?.forEach { add(it.name) }
+            formats?.forEach { add(it.name) }
         }
         status = when (this@MangaDetailsDto.status?.lowercase()) {
             "releasing" -> SManga.Status.ONGOING
@@ -105,23 +103,30 @@ class MangaDetailsDto(
 }
 
 @Serializable
+class RatingDto(val average: Float? = null, val count: Int? = null)
+
+@Serializable
+class LinkDto(val site: String, val url: String)
+
+@Serializable
 class PosterDto(val small: String? = null, val medium: String? = null, val large: String? = null)
 
 @Serializable
-class EntityDto(val title: String)
+class EntityDto(val name: String)
 
 @Serializable
 class VolumeDto(
-    private val id: Int,
-    private val number: Int,
+    private val id: String,
+    private val number: Float,
     private val name: String? = null,
     val language: String,
 ) {
     fun toSChapter(mangaUrl: String): SChapter = SChapter.create().apply {
+        val numberText = this@VolumeDto.number.toString().removeSuffix(".0")
         url = "$mangaUrl/volume/$id"
-        chapterNumber = this@VolumeDto.number.toFloat()
+        chapterNumber = this@VolumeDto.number
         name = buildString {
-            append("Vol. ${this@VolumeDto.number}")
+            append("Vol. $numberText")
             if (!this@VolumeDto.name.isNullOrBlank()) {
                 append(" - ")
                 append(this@VolumeDto.name)
@@ -132,10 +137,10 @@ class VolumeDto(
 
 @Serializable
 class ChapterDto(
-    private val id: Int,
+    private val id: String,
     private val number: Float,
     private val name: String? = null,
-    private val createdAt: Long? = null,
+    @SerialName("created_at") private val createdAt: Long? = null,
     private val type: String? = null,
 ) {
     fun toSChapter(mangaUrl: String, langCode: String): SChapter = SChapter.create().apply {
@@ -158,7 +163,10 @@ class ChapterDto(
 class PagesResponse(val data: ChapterDataDto)
 
 @Serializable
-class ChapterDataDto(val pages: List<PageDto>)
+class ChapterDataDto(val pages: PagesContainerDto)
+
+@Serializable
+class PagesContainerDto(val items: List<PageDto> = emptyList())
 
 @Serializable
 class PageDto(val url: String)

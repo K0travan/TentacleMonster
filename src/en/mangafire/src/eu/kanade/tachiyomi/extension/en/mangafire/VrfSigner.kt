@@ -2,119 +2,145 @@ package eu.kanade.tachiyomi.extension.en.mangafire
 
 import android.util.Base64
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.io.ByteArrayInputStream
+import java.util.zip.GZIPInputStream
+import java.util.zip.Inflater
+import java.util.zip.InflaterInputStream
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class VrfSigner {
+    @Volatile
+    private var clockOffsetSeconds: Long = 0L
 
     fun interceptor(): Interceptor = Interceptor { chain ->
         val request = chain.request()
-        val url = request.url
+        if (!request.url.encodedPath.startsWith("/api/v2/")) {
+            return@Interceptor chain.proceed(request)
+        }
 
-        if (url.encodedPath.startsWith("/api/")) {
-            val params = request.url.queryParameterNames
-                .flatMap { key ->
-                    request.url.queryParameterValues(key).map { key to it }
-                }
-                .sortedBy { it.first }
+        val signedRequest = signRequest(request)
+        val response = chain.proceed(signedRequest)
 
-            val sortedQueryUrl = buildString {
-                append(request.url.encodedPath.removePrefix("/api"))
-                if (params.isNotEmpty()) {
-                    append('?')
-                    var lastKey = ""
-                    var index = 0
-                    append(
-                        params.joinToString("&") { (key, value) ->
-                            // Put index in keys with suffix []
-                            val newKey = if (key.endsWith("[]")) {
-                                if (lastKey != key) index = 0
-                                lastKey = key
-                                key.replace("[]", "[${index++}]")
-                            } else {
-                                key
-                            }
-                            "$newKey=$value"
-                        },
-                    )
+        if (response.code == 403) {
+            val bodyPreview = response.peekBody(512).string()
+            if ("token_expired" in bodyPreview || "invalid_token" in bodyPreview) {
+                val serverDate = response.headers.getDate("Date")
+                if (serverDate != null) {
+                    clockOffsetSeconds = (serverDate.time - System.currentTimeMillis()) / 1000L
+                    response.close()
+                    val retried = chain.proceed(signRequest(request))
+                    return@Interceptor decryptIfNeeded(retried)
                 }
             }
-
-            val builder = request.url.newBuilder().query(null)
-            params.forEach { (k, v) -> builder.addQueryParameter(k, v) }
-            builder.addQueryParameter("vrf", sign(sortedQueryUrl))
-
-            val newUrl = builder.build()
-            val newRequest = request.newBuilder().url(newUrl).build()
-            chain.proceed(newRequest)
-        } else {
-            chain.proceed(request)
         }
+
+        decryptIfNeeded(response)
     }
 
-    fun sign(path: String): String {
-        var data = path.toByteArray(Charsets.UTF_8)
-
-        for ((table, key, iv) in STAGES) {
-            data = encryptStage(data, table, key, iv)
+    private fun signRequest(request: Request): Request {
+        val url = request.url
+        val pathAndQuery = buildString {
+            append(url.encodedPath)
+            url.encodedQuery?.let {
+                append('?')
+                append(it)
+            }
         }
 
-        return Base64.encodeToString(
-            data,
+        val token = sign(pathAndQuery)
+        val newUrl = url.newBuilder()
+            .addQueryParameter("vrf", token)
+            .build()
+
+        return request.newBuilder().url(newUrl).build()
+    }
+
+    fun sign(pathAndQuery: String): String {
+        val timeSeconds = (System.currentTimeMillis() / 1000L) + clockOffsetSeconds
+        val bucket = (timeSeconds / TIME_STEP_SECONDS).toString(36)
+        val payload = "$bucket\n$pathAndQuery".toByteArray(Charsets.UTF_8)
+
+        val mac = Mac.getInstance("HmacSHA256").apply {
+            init(SecretKeySpec(HMAC_KEY, "HmacSHA256"))
+        }.doFinal(payload)
+
+        val truncatedMac = mac.copyOfRange(0, MAC_BYTES)
+        val encodedMac = Base64.encodeToString(
+            truncatedMac,
             Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
         )
+        return "$TOKEN_PREFIX.$bucket.$encodedMac"
     }
 
-    private fun encryptStage(
-        data: ByteArray,
-        table: ByteArray,
-        key: ByteArray,
-        iv: Int,
-    ): ByteArray {
-        val out = ByteArray(data.size)
-        var prev = iv
-        val keySize = key.size
-
-        for (i in data.indices) {
-            prev = table[
-                (data[i].toInt() xor key[i % keySize].toInt() xor prev) and 0xFF,
-            ].toInt() and 0xFF
-            out[i] = prev.toByte()
+    private fun decryptIfNeeded(response: Response): Response {
+        if (response.header("x-enc") != "1") {
+            return response
         }
 
-        return out
+        val encryptedBytes = response.body.bytes()
+        if (encryptedBytes.size <= IV_LENGTH + TAG_LENGTH) {
+            return response.newBuilder()
+                .body(encryptedBytes.toResponseBody(response.body.contentType()))
+                .build()
+        }
+
+        val iv = encryptedBytes.copyOfRange(0, IV_LENGTH)
+        val ciphertextWithTag = encryptedBytes.copyOfRange(IV_LENGTH, encryptedBytes.size)
+
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            SecretKeySpec(AES_KEY, "AES"),
+            GCMParameterSpec(TAG_LENGTH * 8, iv),
+        )
+        val plain = cipher.doFinal(ciphertextWithTag)
+        val jsonBytes = decompressIfNeeded(plain)
+
+        return response.newBuilder()
+            .removeHeader("x-enc")
+            .body(jsonBytes.toResponseBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+    }
+
+    private fun decompressIfNeeded(data: ByteArray): ByteArray {
+        if (data.isEmpty()) return data
+        val first = data[0].toInt() and 0xFF
+        if (first == 0x7B || first == 0x5B) {
+            return data
+        }
+        if (data.size >= 2 && first == 0x1F && (data[1].toInt() and 0xFF) == 0x8B) {
+            return GZIPInputStream(ByteArrayInputStream(data)).use { it.readBytes() }
+        }
+        val inflater = Inflater(true)
+        return try {
+            InflaterInputStream(ByteArrayInputStream(data), inflater).use { it.readBytes() }
+        } finally {
+            inflater.end()
+        }
     }
 
     companion object {
-        private const val TABLE_1 =
-            "yINlmUNho8VYJT+ibTIP+9ESiULpVEtMOoD6U6lRE0R/xwXo/Xp9NrUgC4cw/Lmo33vUyjUE40kUoEWIr/fxfNNcq2s79ShQ5NhNrFnJ4hXPwOu/SuXzIbuTQKGFvfm08E9jvCfqAtoDqvQq3dVWPQFmJjgvkISBeXY3BgANR+yVnjGbcxZ47d6kLNfZPIayTq3/YGySb1KuVZodWp/WGNAO5pfMcpaK53Hhs0allBszaMaxuouOwdxbwgxIw6YunSsXjI05Yi0j9j4eHKfSXR8Ifo/Od+8iamRfCXTyvm7NGRGYdcQ0ywcK/u6RXhrbcCm4t2eCtrDgQVecJGkQ+A=="
+        private const val TIME_STEP_SECONDS = 600L
+        private const val MAC_BYTES = 12
+        private const val IV_LENGTH = 12
+        private const val TAG_LENGTH = 16
+        private const val TOKEN_PREFIX = "utl"
 
-        private const val KEY_1 = "0Ec58JOY3uBzJK9m3zqIOpdlF7UFiax9DmA="
+        private val HMAC_KEY = Base64.decode(
+            "CUoPicmCTcHDmGfeWtN2wBc/T0hVTTvtgIcy3nATLpY=",
+            Base64.DEFAULT,
+        )
 
-        private const val TABLE_2 =
-            "IUFltCxD3Oc2cwCgkJffthaOg9cgPUb0LgW6H/VtfcF0kc5F25t+aWj6JH9VOhOaY0rAFdUxlDnl5BLNvwEJvQtP5qcw7vdb/K+chnbwnspSHT8mz5lqwz41TezG0hkO06FTjJZhsyNuFLDpD2ZZxQj/QIRcF90zpmQ7Byu483WsQqUE0C342HL+JXngRB6fRzxRyVTaKu83h7UYTJ0QMt6ixFh6S3F8gqkKwrGTL3jHNBsD45UnifK8+RGtishQV2K3rujLKEkiZxpr2dYcudFW4oFsDKhad3CLBvuyTqsCo4B7mL5IKQ1vXo/MOOvq1I1d8ar9X6Ttu5KF4fZgiA=="
-
-        private const val KEY_2 = "AAdjb1iPY8CiDmq9H34tKTBF8a3oDQ=="
-
-        private const val TABLE_3 =
-            "NQHlu1/wVO5EmkwQymF810qqY2xG1k2obcas4Z9mCsPEIFl9pRIjFxbJ7ybMHbBckT5Ton85E0FOeHezbh/mjlEYpmpnlXOS8dgrqeq2KfxImTh1YK9y0PeMNhzA1OQzSY9brYOJq/l2QnE/hwOeZIhPixVSKIUlDb5vLcH6RWKxkIEMuP0bDwIqQ71AJJaEaMJL7A6YtyIwoRT+L5v4aZzodN/0+3nOGsfblFjgxSfPzVDjNFeNl5P26+kEC/8AHgdrpAbt3hHz3HrRN1Y6e+JHgF7ncFWnoF0y3THL1S71WgWGCa6KtSzTCCG58n68nTyj2T3Sshk7utqCtMi/ZQ=="
-
-        private const val KEY_3 = "DELOJgPsVaCcblDtTGMdHzM="
-
-        private val STAGES: List<Triple<ByteArray, ByteArray, Int>> = listOf(
-            Triple(
-                Base64.decode(TABLE_1, Base64.DEFAULT),
-                Base64.decode(KEY_1, Base64.DEFAULT),
-                0x5A,
-            ),
-            Triple(
-                Base64.decode(TABLE_2, Base64.DEFAULT),
-                Base64.decode(KEY_2, Base64.DEFAULT),
-                0x35,
-            ),
-            Triple(
-                Base64.decode(TABLE_3, Base64.DEFAULT),
-                Base64.decode(KEY_3, Base64.DEFAULT),
-                0xBA,
-            ),
+        private val AES_KEY = Base64.decode(
+            "tgzq6LAD+dLkTijNlryQsEHGdbBaIGK7rUYDLuJ4Psc=",
+            Base64.DEFAULT,
         )
     }
 }
