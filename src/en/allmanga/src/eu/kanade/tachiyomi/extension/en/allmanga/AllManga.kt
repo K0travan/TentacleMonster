@@ -265,7 +265,7 @@ abstract class AllManga :
                 .parseAs<GraphQLResult<JsonObject>>()
 
             val errors = result.errors.orEmpty()
-            val errorCodes = errors.mapNotNull { it.errorCode() }
+            val errorCodes = errors.flatMap { it.errorCodes() }
 
             if (requiresSigning && !refreshedCrypto && errorCodes.any { it in AaCrypto.RETRYABLE_CRYPTO_ERRORS }) {
                 refreshedCrypto = true

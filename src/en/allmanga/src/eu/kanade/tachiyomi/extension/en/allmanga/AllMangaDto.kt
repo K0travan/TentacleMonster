@@ -32,7 +32,10 @@ internal class GraphQLErrorDto(
         val code: String? = null,
     )
 
-    fun errorCode(): String? = extensions?.code?.takeIf { it.isNotBlank() } ?: message.takeIf { it.isNotBlank() }
+    fun errorCodes(): List<String> = listOfNotNull(
+        message.takeIf { it.isNotBlank() },
+        extensions?.code?.takeIf { it.isNotBlank() },
+    )
 }
 
 @Serializable
