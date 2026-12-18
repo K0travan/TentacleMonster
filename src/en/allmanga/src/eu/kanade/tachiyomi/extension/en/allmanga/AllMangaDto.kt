@@ -239,12 +239,6 @@ internal class MangaDetailDto(
 }
 
 @Serializable
-internal class ChapterPagesEnvelopeDto(
-    val tobeparsed: String? = null,
-    val chapterPages: ChapterPagesConnectionDto? = null,
-)
-
-@Serializable
 internal class ChapterPagesDataDto(
     val chapterPages: ChapterPagesConnectionDto? = null,
 )

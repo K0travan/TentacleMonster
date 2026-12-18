@@ -41,11 +41,43 @@ internal class AaCrypto(
         }
     }
 
-    suspend fun buildChapterPagesExtensions(
+    suspend fun buildExtensions(
         client: OkHttpClient,
         queryHash: String,
+        requiresSigning: Boolean,
         captchaToken: String? = null,
     ): JsonObject {
+        val aaReq = if (requiresSigning) {
+            signQuery(client, queryHash)
+        } else {
+            null
+        }
+
+        return buildJsonObject {
+            put(
+                "persistedQuery",
+                buildJsonObject {
+                    put("version", 1)
+                    put("sha256Hash", queryHash)
+                },
+            )
+            if (requiresSigning && aaReq != null) {
+                put("k", CONTENT_LANE)
+                put("aaReq", aaReq)
+            }
+            if (!captchaToken.isNullOrBlank()) {
+                put(
+                    "captcha",
+                    buildJsonObject {
+                        put("token", captchaToken)
+                        put("provider", TURNSTILE_PROVIDER)
+                    },
+                )
+            }
+        }
+    }
+
+    private suspend fun signQuery(client: OkHttpClient, queryHash: String): String {
         val key = getOrFetchSessionKey(client)
         val ts = (System.currentTimeMillis() / TS_BUCKET_MS) * TS_BUCKET_MS
         val iv = "${key.epoch}:$BUILD_ID:$queryHash:$ts:$CONTENT_LANE"
@@ -71,28 +103,7 @@ internal class AaCrypto(
         out[0] = 1
         iv.copyInto(out, destinationOffset = 1)
         encrypted.copyInto(out, destinationOffset = 1 + iv.size)
-        val aaReq = out.toByteString().base64()
-
-        return buildJsonObject {
-            put(
-                "persistedQuery",
-                buildJsonObject {
-                    put("version", 1)
-                    put("sha256Hash", queryHash)
-                },
-            )
-            put("k", CONTENT_LANE)
-            put("aaReq", aaReq)
-            if (!captchaToken.isNullOrBlank()) {
-                put(
-                    "captcha",
-                    buildJsonObject {
-                        put("token", captchaToken)
-                        put("provider", TURNSTILE_PROVIDER)
-                    },
-                )
-            }
-        }
+        return out.toByteString().base64()
     }
 
     suspend fun decryptToBeParsed(client: OkHttpClient, encoded: String): String {

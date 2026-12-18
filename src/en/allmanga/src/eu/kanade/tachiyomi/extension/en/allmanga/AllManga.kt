@@ -20,9 +20,12 @@ import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferences
 import keiyoushi.utils.getTurnstileToken
 import keiyoushi.utils.graphQLBody
-import keiyoushi.utils.jsonInstance
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -41,6 +44,7 @@ abstract class AllManga :
 
     private val preferences = getPreferences()
     private val aaCrypto = AaCrypto(baseUrl)
+    private val turnstileMutex = Mutex()
 
     private val baseUrlHost: String
         get() = baseUrl.toHttpUrl().host
@@ -126,15 +130,14 @@ abstract class AllManga :
             put("countryOrigin", countryOrigin)
         }
 
-        val body = graphQLBody(query = MANGAS_QUERY, variables = variables)
-        val result = client.post(AaCrypto.API_URL, apiHeaders(), Fetch.XHR, body)
-            .parseAs<GraphQLResult<MangasDataDto>>()
+        val data = executeGraphQL<MangasDataDto>(
+            query = MANGAS_QUERY,
+            queryHash = MANGAS_QUERY_HASH,
+            variables = variables,
+            requiresSigning = false,
+        )
 
-        if (!result.errors.isNullOrEmpty() && result.data?.mangas == null) {
-            throw IOException(result.errors.joinToString { it.message })
-        }
-
-        val connection = result.data?.mangas
+        val connection = data.mangas
         val edges = connection?.edges.orEmpty()
         val mangas = edges.map { it.toSManga(preferEnglishTitle) }
         val total = connection?.pageInfo?.total
@@ -172,15 +175,13 @@ abstract class AllManga :
         val variables = buildJsonObject {
             put("_id", id)
         }
-        val body = graphQLBody(query = MANGA_QUERY, variables = variables)
-        val result = client.post(AaCrypto.API_URL, apiHeaders(), Fetch.XHR, body)
-            .parseAs<GraphQLResult<MangaDataDto>>()
-
-        if (!result.errors.isNullOrEmpty() && result.data?.manga == null) {
-            throw IOException(result.errors.joinToString { it.message })
-        }
-
-        return result.data?.manga ?: throw IOException("Manga not found: $id")
+        val data = executeGraphQL<MangaDataDto>(
+            query = MANGA_QUERY,
+            queryHash = MANGA_QUERY_HASH,
+            variables = variables,
+            requiresSigning = false,
+        )
+        return data.manga ?: throw IOException("Manga not found: $id")
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
@@ -225,29 +226,48 @@ abstract class AllManga :
             put("limit", CHAPTER_EDGES_LIMIT)
             put("offset", offset)
         }
+        val data = executeGraphQL<ChapterPagesDataDto>(
+            query = CHAPTER_PAGES_QUERY,
+            queryHash = CHAPTER_PAGES_QUERY_HASH,
+            variables = variables,
+            requiresSigning = true,
+        )
+        return data.chapterPages ?: ChapterPagesConnectionDto()
+    }
 
+    private suspend inline fun <reified T> executeGraphQL(
+        query: String,
+        queryHash: String,
+        variables: JsonObject,
+        requiresSigning: Boolean,
+    ): T {
         var captchaToken: String? = null
         var refreshedCrypto = false
         var solvedCaptcha = false
 
         while (true) {
-            val extensions = aaCrypto.buildChapterPagesExtensions(
-                client = client,
-                queryHash = CHAPTER_PAGES_QUERY_HASH,
-                captchaToken = captchaToken,
-            )
+            val extensions = if (requiresSigning || captchaToken != null) {
+                aaCrypto.buildExtensions(
+                    client = client,
+                    queryHash = queryHash,
+                    requiresSigning = requiresSigning,
+                    captchaToken = captchaToken,
+                )
+            } else {
+                null
+            }
             val body = graphQLBody(
-                query = CHAPTER_PAGES_QUERY,
+                query = query,
                 variables = variables,
                 extensions = extensions,
             )
             val result = client.post(AaCrypto.API_URL, apiHeaders(), Fetch.XHR, body)
-                .parseAs<GraphQLResult<ChapterPagesEnvelopeDto>>()
+                .parseAs<GraphQLResult<JsonObject>>()
 
             val errors = result.errors.orEmpty()
             val errorCodes = errors.mapNotNull { it.errorCode() }
 
-            if (!refreshedCrypto && errorCodes.any { it in AaCrypto.RETRYABLE_CRYPTO_ERRORS }) {
+            if (requiresSigning && !refreshedCrypto && errorCodes.any { it in AaCrypto.RETRYABLE_CRYPTO_ERRORS }) {
                 refreshedCrypto = true
                 aaCrypto.invalidate()
                 continue
@@ -255,34 +275,35 @@ abstract class AllManga :
 
             if (!solvedCaptcha && errorCodes.any { it.contains("NEED_CAPTCHA", ignoreCase = true) }) {
                 solvedCaptcha = true
-                captchaToken = getTurnstileToken(
-                    url = "$baseUrl/",
-                    siteKey = AaCrypto.TURNSTILE_SITE_KEY,
-                )
+                captchaToken = turnstileMutex.withLock {
+                    getTurnstileToken(
+                        url = "$baseUrl/",
+                        siteKey = AaCrypto.TURNSTILE_SITE_KEY,
+                    )
+                }
                 continue
             }
 
-            val envelope = result.data
-            if (envelope == null) {
-                val msg = errors.joinToString { it.message }.ifBlank { "Empty chapterPages response" }
+            val dataObj = result.data
+                ?: throw IOException(errors.joinToString { it.message }.ifBlank { "Empty GraphQL response" })
+
+            val encrypted = (dataObj["tobeparsed"] as? JsonPrimitive)
+                ?.takeIf { it.isString && it.content.isNotBlank() }
+                ?.content
+            if (encrypted != null) {
+                val decryptedJson = aaCrypto.decryptToBeParsed(client, encrypted)
+                return decryptedJson.parseAs<T>()
+            }
+
+            if (errors.isNotEmpty() && dataObj.values.all { it is JsonNull }) {
+                val msg = errors.joinToString { it.message }
+                if (solvedCaptcha && msg.contains("NEED_CAPTCHA", ignoreCase = true)) {
+                    throw IOException("NEED_CAPTCHA after Turnstile verification. Open AllManga in WebView to verify.")
+                }
                 throw IOException(msg)
             }
 
-            val encrypted = envelope.tobeparsed
-            if (!encrypted.isNullOrBlank()) {
-                val decryptedJson = aaCrypto.decryptToBeParsed(client, encrypted)
-                val decrypted = jsonInstance.decodeFromString<ChapterPagesDataDto>(decryptedJson)
-                return decrypted.chapterPages ?: ChapterPagesConnectionDto()
-            }
-
-            if (envelope.chapterPages != null) {
-                return envelope.chapterPages
-            }
-
-            if (errors.isNotEmpty()) {
-                throw IOException(errors.joinToString { it.message })
-            }
-            return ChapterPagesConnectionDto()
+            return dataObj.parseAs<T>()
         }
     }
 
@@ -481,6 +502,8 @@ query(
 }
 """
 
+        private val MANGAS_QUERY_HASH = MANGAS_QUERY.encodeUtf8().sha256().hex()
+        private val MANGA_QUERY_HASH = MANGA_QUERY.encodeUtf8().sha256().hex()
         private val CHAPTER_PAGES_QUERY_HASH = CHAPTER_PAGES_QUERY.encodeUtf8().sha256().hex()
     }
 }
