@@ -131,6 +131,7 @@ abstract class AllManga :
         }
 
         val data = executeGraphQL<MangasDataDto>(
+            operation = "mangas",
             query = MANGAS_QUERY,
             queryHash = MANGAS_QUERY_HASH,
             variables = variables,
@@ -174,8 +175,18 @@ abstract class AllManga :
     private suspend fun fetchMangaDetailDto(id: String): MangaDetailDto {
         val variables = buildJsonObject {
             put("_id", id)
+            put(
+                "search",
+                buildJsonObject {
+                    put("allowAdult", allowAdult)
+                    put("allowUnknown", allowUnknown)
+                    put("denyEcchi", false)
+                    put("forMe", false)
+                },
+            )
         }
         val data = executeGraphQL<MangaDataDto>(
+            operation = "manga",
             query = MANGA_QUERY,
             queryHash = MANGA_QUERY_HASH,
             variables = variables,
@@ -227,6 +238,7 @@ abstract class AllManga :
             put("offset", offset)
         }
         val data = executeGraphQL<ChapterPagesDataDto>(
+            operation = "chapterPages",
             query = CHAPTER_PAGES_QUERY,
             queryHash = CHAPTER_PAGES_QUERY_HASH,
             variables = variables,
@@ -236,6 +248,7 @@ abstract class AllManga :
     }
 
     private suspend inline fun <reified T> executeGraphQL(
+        operation: String,
         query: String,
         queryHash: String,
         variables: JsonObject,
@@ -285,7 +298,7 @@ abstract class AllManga :
             }
 
             val dataObj = result.data
-                ?: throw IOException(errors.joinToString { it.message }.ifBlank { "Empty GraphQL response" })
+                ?: throw IOException("[$operation] " + errors.joinToString { it.message }.ifBlank { "Empty GraphQL response" })
 
             val encrypted = (dataObj["tobeparsed"] as? JsonPrimitive)
                 ?.takeIf { it.isString && it.content.isNotBlank() }
@@ -298,9 +311,9 @@ abstract class AllManga :
             if (errors.isNotEmpty() && dataObj.values.all { it is JsonNull }) {
                 val msg = errors.joinToString { it.message }
                 if (solvedCaptcha && msg.contains("NEED_CAPTCHA", ignoreCase = true)) {
-                    throw IOException("NEED_CAPTCHA after Turnstile verification. Open AllManga in WebView to verify.")
+                    throw IOException("[$operation] NEED_CAPTCHA after Turnstile verification. Open AllManga in WebView to verify.")
                 }
-                throw IOException(msg)
+                throw IOException("[$operation] $msg")
             }
 
             return dataObj.parseAs<T>()
@@ -334,12 +347,12 @@ abstract class AllManga :
     }
 
     private fun extractMangaId(url: String): String {
-        val segments = url.trim('/').split('/')
-        return if (segments.size >= 2 && segments[0] == "manga") {
-            segments[1]
-        } else {
-            segments.firstOrNull().orEmpty()
+        val path = url.substringBefore('?').substringBefore('#')
+        val afterManga = path.substringAfter("/manga/", missingDelimiterValue = "")
+        if (afterManga.isNotEmpty()) {
+            return afterManga.substringBefore('/').trim()
         }
+        return path.trim('/').substringBefore('/')
     }
 
     private fun parseChapterParams(url: String): Triple<String, String, String> {
@@ -444,8 +457,14 @@ query(
 """
 
         private const val MANGA_QUERY = """
-query(${'$'}_id: String!) {
-  manga(_id: ${'$'}_id) {
+query(
+  ${'$'}_id: String!
+  ${'$'}search: SearchInput
+) {
+  manga(
+    _id: ${'$'}_id
+    search: ${'$'}search
+  ) {
     _id
     name
     englishName
@@ -497,6 +516,11 @@ query(
     }
     pageInfo {
       total
+    }
+    manga {
+      _id
+      name
+      countryOfOrigin
     }
   }
 }
