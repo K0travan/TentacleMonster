@@ -1,82 +1,73 @@
-# Custom MangaFire Extension for DropSauce / Mihon
+# TentacleMonster Extensions
 
-An English-only (`en`) Mihon/Keiyoushi-compatible extension for `https://mangafire.to`, configured to build via GitHub Actions and publish an HTTPS extension repository to GitHub Pages for **DropSauce's sandboxed extension installer**.
+A multi-extension repository for **DropSauce** (sandbox & system installs) and **Mihon** / Tachiyomi-compatible readers. Every extension placed under `src/<lang>/<name>/` is automatically compiled, signed, and published to GitHub Pages inside one unified extension store.
+
+## Repository URL for DropSauce
+
+Add this store URL in **DropSauce → Settings → Extensions (Extension Stores) → `+`**:
+
+```
+https://k0travan.github.io/TentacleMonster/index.json
+```
+
+*(Legacy format also available at `https://k0travan.github.io/TentacleMonster/index.min.json`.)*
+
+## Included Extensions
+
+- `src/en/mangafire` — **MangaFire** (`en`, `https://mangafire.to`, `/api/v2` + HMAC `vrf` + AES-256-GCM decryption + optional WebView WAF challenge solver).
 
 ## Project Structure
 
-- `src/en/mangafire/build.gradle.kts` — Extension metadata (`name`, `versionCode`, `contentWarning`, `lang = "en"`, `baseUrl`, `deeplink`).
-- `src/en/mangafire/src/eu/kanade/tachiyomi/extension/en/mangafire/`
-  - `MangaFire.kt` — Main `KeiSource` implementation (popular, latest, search, details, chapters/volumes, pages, and preferences).
-  - `VrfSigner.kt` — Signs `/api/*` requests with the `vrf` query parameter required by MangaFire.
-  - `ChallengeSolverInterceptor.kt` + `assets/solver.html` — Handles MangaFire's shape-selecting WAF captcha (`waf_pass`) via WebView + OpenCV.js when enabled in extension settings.
-  - `Dto.kt` — JSON response DTOs and mappers (`SManga`, `SChapter`).
-  - `Filters.kt` — Search filters (content rating, type, genres, themes, status, year, min chapters, sort).
-- `.github/workflows/build-and-publish.yml` — Compiles the release APK and deploys `index.json`, `index.min.json`, `repo.json`, icon, and APK to GitHub Pages.
-- `.github/scripts/build_pages.py` — Generates the DropSauce/Mihon repository indexes and extracts the APK's SHA-256 signing fingerprint.
+- `src/<lang>/<name>/` — Individual extensions (automatically discovered by `settings.gradle.kts` and CI).
+- `core/`, `compiler/`, `stub/`, `lint-rules/`, `common/` — Shared Keiyoushi/Mihon extension SDK and KSP compiler (`extensionLib = 1.6`, compatible with DropSauce `1.4`–`1.6`).
+- `.github/workflows/build-and-publish.yml` — Dynamically builds every `src/*/*/build.gradle.kts` extension on push to `main` and deploys the combined repository to GitHub Pages.
+- `.github/scripts/build_pages.py` — Collects all built APKs and icons and generates `index.json`, `index.min.json`, `repo.json`, and `index.html`.
 
-## How DropSauce Sandbox Works
+## How to Add a New Extension
 
-When **Private/Sandbox Install** is enabled in DropSauce, DropSauce:
-1. Requires an **HTTPS** repository URL (`index.json` or `index.min.json`).
-2. Downloads the signed extension APK (targeting Mihon extension lib ABI `1.4`–`1.6`; this build uses `1.6`).
-3. Copies and verifies the signed APK inside DropSauce's private app storage (`filesDir/exts/<packageName>.ext`) and loads it dynamically without installing it as a system Android app.
-4. Enforces matching signing certificates when updating an already-installed sandbox extension (so configuring a persistent signing key secret is strongly recommended).
+1. Create a directory `src/<lang>/<ext_name>/` (for example, `src/en/mysite/`).
+2. Add `src/<lang>/<ext_name>/build.gradle.kts`:
+   ```kotlin
+   import io.github.keiyoushi.gradle.api.ContentWarning
 
-## Setup & Deployment
+   plugins {
+       alias(kei.plugins.extension)
+   }
 
-### 1. Push to GitHub
+   keiyoushi {
+       name = "MySite"
+       versionCode = 1
+       contentWarning = ContentWarning.SAFE
 
-Create a new GitHub repository and push this project to the `main` branch.
+       source {
+           lang = "en"
+           baseUrl = "https://example.com"
+       }
+   }
+   ```
+3. Add your Kotlin source class under `src/<lang>/<ext_name>/src/eu/kanade/tachiyomi/extension/<lang>/<ext_name>/MySite.kt`:
+   ```kotlin
+   package eu.kanade.tachiyomi.extension.en.mysite
 
-### 2. Enable GitHub Pages
+   import keiyoushi.annotation.Source
+   import keiyoushi.source.KeiSource
+   // ...
 
-In your GitHub repository:
-1. Open **Settings → Pages**.
-2. Under **Build and deployment → Source**, select **GitHub Actions**.
+   @Source
+   abstract class MySite : KeiSource() {
+       // Implement getPopularMangaList, getLatestMangaList, getSearchMangaList,
+       // getMangaUpdate, getPageList, etc.
+   }
+   ```
+4. *(Optional)* Add custom launcher icons at `src/<lang>/<ext_name>/res/mipmap-xxxhdpi/ic_launcher.png` (falls back to `core`'s default icon if omitted).
+5. Push to `main` — GitHub Actions will build **all** extensions in `src/` and update `index.json` automatically.
 
-### 3. Configure a Persistent Signing Key (Recommended)
+## Persistent Signing Key (Recommended for Updates)
 
-Without a persistent signing key, GitHub Actions falls back to an ephemeral debug keystore on each run, which means updates won't match the previous APK's signature in DropSauce's sandbox.
+Without a persistent keystore secret, GitHub Actions falls back to an ephemeral debug key on each run, which requires uninstalling and reinstalling extensions in DropSauce's sandbox when updating.
 
-Generate a keystore once on your machine (or anywhere with `keytool`):
-
-```bash
-keytool -genkeypair -v \
-  -keystore signingkey.jks \
-  -keyalg RSA -keysize 2048 -validity 10000 \
-  -alias mangafire
-```
-
-Base64-encode `signingkey.jks`:
-
-```bash
-base64 -w 0 signingkey.jks
-```
-
-Add these **4 Repository Secrets** under **Settings → Secrets and variables → Actions**:
-- `SIGNING_KEY` — Base64 output of `signingkey.jks`
-- `ALIAS` — Key alias (e.g. `mangafire`)
+Generate a keystore once and add these **4 Repository Secrets** under **Settings → Secrets and variables → Actions**:
+- `SIGNING_KEY` — Base64 output of `base64 -w 0 signingkey.jks`
+- `ALIAS` — Key alias
 - `KEY_STORE_PASSWORD` — Keystore password
 - `KEY_PASSWORD` — Key password
-
-*(Keep `signingkey.jks` safe and never commit it to Git — `*.jks` is already in `.gitignore`.)*
-
-### 4. Run the Workflow
-
-Push a commit to `main` (or run **Actions → Build and Deploy Extension Repo → Run workflow**).
-
-### 5. Install in DropSauce Sandbox
-
-1. Open DropSauce and ensure sandbox/private extension installation is enabled in settings.
-2. Go to **Settings → Extensions (Extension Stores) → `+`**.
-3. Paste your GitHub Pages store URL:
-   ```
-   https://<your-github-username>.github.io/<your-repo-name>/index.json
-   ```
-   *(Or `.../index.min.json` for the legacy index format.)*
-4. Search for **MangaFire** in the catalog and tap **Install**.
-
-## Customizing the Extension
-
-- **Change version when releasing an update:** Bump `versionCode` in `src/en/mangafire/build.gradle.kts`.
-- **Avoid source ID conflicts with Keiyoushi:** This extension uses package `eu.kanade.tachiyomi.extension.en.mangafire` (distinct from Keiyoushi's `.all.mangafire`). If you want a separate MangaFire entry in DropSauce that doesn't share the same `sourceId` as Keiyoushi's English MangaFire, set a different `name` (e.g., `"MangaFire Custom"`) or `versionId = 2` inside the `source { ... }` block in `src/en/mangafire/build.gradle.kts`.

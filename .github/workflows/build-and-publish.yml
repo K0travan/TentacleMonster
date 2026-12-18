@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build Extension APK
+    name: Build Extension APKs
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -48,15 +48,27 @@ jobs:
 
       - name: Check formatting (non-blocking)
         continue-on-error: true
-        run: ./gradlew :src:en:mangafire:spotlessCheck
+        run: |
+          TASKS=()
+          for build_file in src/*/*/build.gradle.kts; do
+            dir=$(dirname "$build_file")
+            TASKS+=(":${dir//\//:}:spotlessCheck")
+          done
+          ./gradlew "${TASKS[@]}"
 
-      - name: Build release APK
+      - name: Build release APKs
         env:
           ALIAS: ${{ secrets.ALIAS }}
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew :src:en:mangafire:assembleRelease :src:en:mangafire:lintRelease
+          TASKS=()
+          for build_file in src/*/*/build.gradle.kts; do
+            dir=$(dirname "$build_file")
+            mod=":${dir//\//:}"
+            TASKS+=("${mod}:assembleRelease" "${mod}:lintRelease")
+          done
+          ./gradlew "${TASKS[@]}"
 
       - name: Clean up signing keystore
         if: always()
@@ -77,10 +89,10 @@ jobs:
         with:
           path: _site
 
-      - name: Upload APK artifact
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: mangafire-extension-apk
+          name: tentaclemonster-extension-apks
           path: _site/apk/*.apk
 
   deploy:

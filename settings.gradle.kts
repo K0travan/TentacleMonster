@@ -28,12 +28,15 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MangaFireExtension"
+rootProject.name = "TentacleMonster"
 
 include(":core")
 include(":stub")
 include(":compiler")
 include(":lint-rules")
+
+File(rootDir, "lib").takeIf { it.isDirectory }?.eachDir { include("lib:${it.name}") }
+File(rootDir, "lib-multisrc").takeIf { it.isDirectory }?.eachDir { include("lib-multisrc:${it.name}") }
 
 loadAllIndividualExtensions()
 

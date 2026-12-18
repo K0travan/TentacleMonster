@@ -68,8 +68,8 @@ def main() -> int:
     repo_root = Path(sys.argv[1]).resolve()
     site_dir = Path(sys.argv[2]).resolve()
     base_url = sys.argv[3].rstrip("/")
-    repo_slug = os.environ.get("GITHUB_REPOSITORY", "custom/mangafire-extension")
-    repo_owner = repo_slug.split("/")[0]
+    repo_slug = os.environ.get("GITHUB_REPOSITORY", "K0travan/TentacleMonster")
+    repo_name = repo_slug.split("/")[-1]
     repo_url = f"https://github.com/{repo_slug}"
 
     apk_out_dir = site_dir / "apk"
@@ -97,6 +97,8 @@ def main() -> int:
 
         pkg_name = info["packageName"]
         icon_src = module_dir / "res" / "mipmap-xxxhdpi" / "ic_launcher.png"
+        if not icon_src.is_file():
+            icon_src = repo_root / "core" / "src" / "main" / "res" / "mipmap-xxxhdpi" / "ic_launcher.png"
         icon_url = ""
         if icon_src.is_file():
             shutil.copy2(icon_src, icon_out_dir / f"{pkg_name}.png")
@@ -159,11 +161,10 @@ def main() -> int:
         raise RuntimeError("No built extensions found (missing keiyoushi-source-info.json).")
 
     signing_key = fingerprints[0] if fingerprints else ""
-    repo_name = f"{repo_owner} Extensions"
 
     index_json = {
         "name": repo_name,
-        "badgeLabel": "CUSTOM",
+        "badgeLabel": "TM",
         "signingKey": signing_key,
         "contact": {
             "website": repo_url,
@@ -176,7 +177,7 @@ def main() -> int:
     repo_json = {
         "meta": {
             "name": repo_name,
-            "shortName": "CUSTOM",
+            "shortName": "TM",
             "website": repo_url,
             "signingKeyFingerprint": signing_key,
         }
